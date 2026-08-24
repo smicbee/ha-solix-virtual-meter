@@ -1,0 +1,44 @@
+name: "SOLIX Virtual Meter"
+description: "Aggregate Home Assistant power sensors for local metering and SOLIX output control"
+version: "1.2.0"
+slug: "anker_virtual_meter"
+startup: services
+boot: auto
+init: false
+host_network: true
+homeassistant_api: true
+hassio_api: true
+arch:
+  - aarch64
+  - amd64
+options:
+  include_entities:
+    - sensor.example_power
+  subtract_entities: []
+  poll_interval: 1.0
+  stale_after: 180
+  api_failure_hold: 5
+  min_power: 0
+  max_power: 800
+  listen_port: 80
+  device_name: "SOLIX Virtual Meter"
+  device_mac: "02A1B2C3D4E5"
+  device_ip: ""
+  wifi_ssid: ""
+schema:
+  include_entities:
+    - str
+  subtract_entities:
+    - str
+  poll_interval: float(0.2,30)
+  stale_after: int(1,3600)
+  api_failure_hold: int(0,60)
+  min_power: float(-8000,8000)
+  max_power: float(-8000,8000)
+  listen_port: port
+  device_name: str
+  device_mac: str
+  device_ip: str?
+  wifi_ssid: str?
+ports: {}
+ports_description: {}
