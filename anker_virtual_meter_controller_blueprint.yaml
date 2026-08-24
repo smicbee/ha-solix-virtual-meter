@@ -1,0 +1,178 @@
+blueprint:
+  name: Anker SOLIX – Virtual-Meter-Lastregelung
+  description: >-
+    Regelt die manuelle Ausgangsleistung einer Anker SOLIX Solarbank anhand
+    des gehärteten Anker-Virtual-Meter-Sensors. Die Automation arbeitet nur
+    bei administrierendem Konto, Onlinezustand, Fehlercode 0 und manuellem
+    Betriebsmodus. Änderungen werden begrenzt, auf 10 W gerundet und geloggt.
+  domain: automation
+  input:
+    demand_sensor:
+      name: Aggregierte Last
+      selector:
+        entity:
+          domain: sensor
+          device_class: power
+    output_number:
+      name: SOLIX Ausgangsleistungs-Regler
+      selector:
+        entity:
+          domain: number
+    administration_sensor:
+      name: System-Administration
+      selector:
+        entity:
+          domain: binary_sensor
+    usage_mode_sensor:
+      name: Aktiver SOLIX-Betriebsmodus
+      selector:
+        entity:
+          domain: select
+    cloud_sensor:
+      name: Solarbank-Cloudstatus
+      selector:
+        entity:
+          domain: sensor
+    error_sensor:
+      name: Solarbank-Fehlercode
+      selector:
+        entity:
+          domain: sensor
+    required_mode:
+      name: Erforderlicher Betriebsmodus
+      default: manual
+      selector:
+        text:
+    minimum_output:
+      name: Minimale Ausgangsleistung
+      default: 0
+      selector:
+        number:
+          min: 0
+          max: 800
+          step: 10
+          unit_of_measurement: W
+    maximum_output:
+      name: Maximale Ausgangsleistung
+      default: 800
+      selector:
+        number:
+          min: 50
+          max: 800
+          step: 10
+          unit_of_measurement: W
+    deadband:
+      name: Totband
+      default: 20
+      selector:
+        number:
+          min: 0
+          max: 200
+          step: 10
+          unit_of_measurement: W
+    maximum_step:
+      name: Maximaler Stellschritt
+      default: 100
+      selector:
+        number:
+          min: 10
+          max: 800
+          step: 10
+          unit_of_measurement: W
+    minimum_interval:
+      name: Mindestabstand zwischen Änderungen
+      default: 10
+      selector:
+        number:
+          min: 5
+          max: 300
+          step: 5
+          unit_of_measurement: s
+    demand_max_age:
+      name: Maximales Alter des Aggregats
+      description: Bei älteren oder fehlerhaften Health-Daten wird nicht gestellt.
+      default: 15
+      selector:
+        number:
+          min: 5
+          max: 120
+          step: 5
+          unit_of_measurement: s
+
+mode: single
+max_exceeded: silent
+
+variables:
+  demand_entity: !input demand_sensor
+  output_entity: !input output_number
+  admin_entity: !input administration_sensor
+  mode_entity: !input usage_mode_sensor
+  cloud_entity: !input cloud_sensor
+  error_entity: !input error_sensor
+  required_mode_value: !input required_mode
+  min_output: !input minimum_output
+  max_output: !input maximum_output
+  deadband_w: !input deadband
+  max_step_w: !input maximum_step
+  min_interval_s: !input minimum_interval
+  demand_max_age_s: !input demand_max_age
+
+triggers:
+  - trigger: state
+    entity_id: !input demand_sensor
+  - trigger: time_pattern
+    seconds: "/5"
+
+conditions:
+  - condition: template
+    value_template: >-
+      {% set updated = state_attr(demand_entity, 'updated_at') %}
+      {{ is_state(admin_entity, 'on')
+         and is_state(mode_entity, required_mode_value)
+         and is_state(cloud_entity, 'online')
+         and states(error_entity) | int(-1) == 0
+         and is_number(states(demand_entity))
+         and state_attr(demand_entity, 'ok') == true
+         and state_attr(demand_entity, 'error') is none
+         and updated is number
+         and (as_timestamp(now()) - updated) >= 0
+         and (as_timestamp(now()) - updated) <= demand_max_age_s | float(15)
+         and is_number(states(output_entity))
+         and min_output | float(0) >= 0
+         and max_output | float(800) <= 800
+         and min_output | float(0) <= max_output | float(800) }}
+  - condition: template
+    value_template: >-
+      {% set changed = states[output_entity].last_changed %}
+      {{ changed is none
+         or (as_timestamp(now()) - as_timestamp(changed)) >= min_interval_s | float(10) }}
+
+actions:
+  - variables:
+      demand_w: >-
+        {{ [[states(demand_entity) | float(0), min_output | float(0)] | max,
+             max_output | float(800)] | min }}
+      current_w: "{{ states(output_entity) | float(0) }}"
+      error_w: "{{ demand_w | float(0) - current_w | float(0) }}"
+      bounded_step_w: >-
+        {{ [[error_w | float(0), -(max_step_w | float(100))] | max,
+             max_step_w | float(100)] | min }}
+      target_w: >-
+        {% set raw = current_w | float(0) + bounded_step_w | float(0) %}
+        {% set bounded = [[raw, min_output | float(0)] | max,
+                           max_output | float(800)] | min %}
+        {{ ((bounded / 10) | round(0) * 10) | int }}
+  - condition: template
+    value_template: "{{ error_w | float(0) | abs >= deadband_w | float(20) }}"
+  - action: number.set_value
+    target:
+      entity_id: !input output_number
+    data:
+      value: "{{ target_w }}"
+  - action: logbook.log
+    data:
+      name: Anker Virtual Meter Controller
+      message: >-
+        Last {{ demand_w | round(1) }} W, vorher {{ current_w | round(1) }} W,
+        neuer Sollwert {{ target_w }} W.
+      entity_id: !input output_number
